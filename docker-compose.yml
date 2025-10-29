@@ -1,0 +1,124 @@
+version: '3.8'
+
+services:
+  # خادم المزامنة الرئيسي
+  sync-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gpu-vram-sync-server
+    ports:
+      - "9090:9090"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    volumes:
+      - ./logs:/app/logs
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+    command: python sync_server.py --host 0.0.0.0 --port 9090
+
+  # Redis للتخزين المؤقت
+  redis:
+    image: redis:7-alpine
+    container_name: gpu-sync-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+
+  # Prometheus للمراقبة
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: gpu-sync-prometheus
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+
+  # Grafana للرسوم البيانية
+  grafana:
+    image: grafana/grafana:latest
+    container_name: gpu-sync-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+      - grafana-data:/var/lib/grafana
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+
+  # Node Exporter لمراقبة النظام
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: gpu-sync-node-exporter
+    ports:
+      - "9100:9100"
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+
+  # NVIDIA GPU Exporter
+  nvidia-gpu-exporter:
+    image: nvidia/dcgm-exporter:latest
+    container_name: gpu-sync-nvidia-exporter
+    ports:
+      - "9400:9400"
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - gpu-sync-network
+    restart: unless-stopped
+
+networks:
+  gpu-sync-network:
+    driver: bridge
+
+volumes:
+  redis-data:
+  prometheus-data:
+  grafana-data:
